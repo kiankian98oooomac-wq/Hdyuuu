@@ -1,0 +1,59 @@
+name: Build AzadChat APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find zip, extract, locate Android project
+        id: prj
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP="$(find . -type f -iname 'apk.zip' -not -path './.git/*' -not -path './_build/*' | head -n1 || true)"
+          if [ -z "$ZIP" ]; then
+            while IFS= read -r z; do
+              if unzip -l "$z" 2>/dev/null | grep -qE 'settings\.gradle(\.kts)?$'; then ZIP="$z"; fi
+            done < <(find . -type f -iname '*.zip' -not -path './.git/*' -not -path './_build/*' | sort -V)
+          fi
+          if [ -z "$ZIP" ]; then
+            S="$(find . -type f \( -name settings.gradle -o -name settings.gradle.kts \) -not -path './.git/*' | head -n1 || true)"
+            [ -n "$S" ] || { echo "::error::no Android project found"; exit 1; }
+            echo "dir=$(dirname "$S")" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "Using zip: $ZIP"
+          rm -rf _build && mkdir _build && unzip -q -o "$ZIP" -d _build
+          S="$(find _build -type f \( -name settings.gradle -o -name settings.gradle.kts \) | awk '{print length, $0}' | sort -n | head -n1 | cut -d' ' -f2-)"
+          [ -n "$S" ] || { echo "::error::settings.gradle not found in $ZIP"; exit 1; }
+          echo "dir=$(dirname "$S")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        working-directory: ${{ steps.prj.outputs.dir }}
+        shell: bash
+        run: |
+          if [ -f ./gradlew ]; then chmod +x ./gradlew && ./gradlew --no-daemon --stacktrace assembleDebug
+          else gradle --no-daemon --stacktrace assembleDebug; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AzadChat-apk
+          path: ${{ steps.prj.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
